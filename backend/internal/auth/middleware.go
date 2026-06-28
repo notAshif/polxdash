@@ -10,7 +10,7 @@ import (
 
 type ClaimHandler struct {
 	UserID        string `json:"user_id"`
-	WalletAddress string `json:"wallet_address"`
+	WalletAddress string `json:"address"`
 	Username      string `json:"username"`
 	jwt.RegisteredClaims
 }

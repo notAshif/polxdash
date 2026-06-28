@@ -28,6 +28,7 @@ type PositionItem struct {
 type PortfolioResponse struct {
 	UserID        string         `json:"user_id"`
 	WalletAddress string         `json:"wallet_address"`
+	Username      string         `json:"username"`
 	CashBalance   float64        `json:"cash_balance"`
 	PositionCount int            `json:"position_count"`
 	Positions     []PositionItem `json:"positions"`
@@ -241,6 +242,7 @@ func (h *TradeHandler) GetPortfolio(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(PortfolioResponse{
 			UserID:        claims.UserID,
 			WalletAddress: claims.WalletAddress,
+			Username:      claims.Username,
 			CashBalance:   cashBalance,
 			PositionCount: len(positions),
 			Positions:     positions,
@@ -289,6 +291,7 @@ func (h *TradeHandler) GetPortfolio(w http.ResponseWriter, r *http.Request) {
 	response := PortfolioResponse{
 		UserID:        claims.UserID,
 		WalletAddress: claims.WalletAddress,
+		Username:      claims.Username,
 		CashBalance:   cashBalance,
 		PositionCount: len(positions),
 		Positions:     positions,

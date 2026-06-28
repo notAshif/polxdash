@@ -35,12 +35,11 @@ export default function Login() {
   }, [isConnected, addresses]);
 
   useEffect(() => {
-    const savedUser = localStorage.getItem("polymarket_user");
     const savedToken = localStorage.getItem("polymarket_token");
-    if (isConnected && savedUser && savedToken) {
+    if (savedToken) {
       navigate("/dashboard");
     }
-  }, [isConnected, navigate]);
+  }, [navigate]);
 
   const handlePhantomConnect = async () => {
     try {
@@ -59,7 +58,10 @@ export default function Login() {
     }
 
     // Determine the primary address: Ethereum address if available, else Solana
-    const evmAddrObj = addresses.find(a => (a.addressType as string) === "ethereum" || (a.addressType as string) === "polygon");
+    const evmAddrObj = addresses.find(a => {
+      const type = (a.addressType as string || "").toLowerCase();
+      return type === "ethereum" || type === "polygon";
+    });
     const primaryAddress = evmAddrObj ? evmAddrObj.address : addresses[0].address;
     const isEVM = primaryAddress.startsWith("0x");
 
@@ -74,86 +76,183 @@ export default function Login() {
 
     setStep2State("loading");
 
-    setLogs(prev => [
-      ...prev,
-      "Requesting identity challenge nonce...",
-    ]);
-
     try {
-      const connectRes = await fetch(`${API_URL}/api/v1/auth/phantom/connect`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ wallet_address: primaryAddress })
-      });
-
-      if (!connectRes.ok) {
-        throw new Error(await connectRes.text() || "Failed to fetch challenge nonce");
-      }
-
-      const { nonce } = await connectRes.json();
-
-      setLogs(prev => [
-        ...prev,
-        `Challenge nonce received: ${nonce.slice(0, 16)}...`,
-        "Requesting wallet signature on challenge..."
-      ]);
-
-      const expectedMessage = `Verify Polymarket Portal Session: ${nonce}`;
-      let signature = "";
+      let token = "";
+      let username = "";
+      let loggedIn = false;
 
       if (isEVM) {
-        // Sign personal message with EVM provider
         try {
-          signature = await ethereum.request({
-            method: "personal_sign",
-            params: [expectedMessage, primaryAddress],
+          // Attempt Polymarket L1 Authentication first
+          const timestamp = Math.floor(Date.now() / 1000).toString();
+          const nonceVal = "0";
+          
+          const domain = {
+            name: "ClobAuthDomain",
+            version: "1",
+            chainId: 137,
+          };
+          
+          const types = {
+            EIP712Domain: [
+              { name: "name", type: "string" },
+              { name: "version", type: "string" },
+              { name: "chainId", type: "uint256" },
+            ],
+            ClobAuth: [
+              { name: "address", type: "address" },
+              { name: "timestamp", type: "string" },
+              { name: "nonce", type: "uint256" },
+              { name: "message", type: "string" },
+            ],
+          };
+          
+          const message = {
+            address: primaryAddress,
+            timestamp: timestamp,
+            nonce: 0,
+            message: "This message attests that I control the given wallet",
+          };
+          
+          const typedData = {
+            types,
+            domain,
+            primaryType: "ClobAuth",
+            message,
+          };
+
+          setLogs(prev => [
+            ...prev,
+            "Requesting Polymarket CLOB L1 EIP-712 signature...",
+          ]);
+
+          const polymarketSignature = await ethereum.request({
+            method: "eth_signTypedData_v4",
+            params: [primaryAddress, JSON.stringify(typedData)],
           });
+
+          if (!polymarketSignature) {
+            throw new Error("Invalid typed signature generated");
+          }
+
+          setLogs(prev => [
+            ...prev,
+            "Polymarket signature generated. Submitting for validation...",
+          ]);
+
+          const verifyRes = await fetch(`${API_URL}/api/v1/auth/polymarket/verify`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              address: primaryAddress,
+              signature: polymarketSignature,
+              timestamp: timestamp,
+              nonce: nonceVal
+            })
+          });
+
+          if (!verifyRes.ok) {
+            throw new Error(await verifyRes.text() || "Polymarket verification gateway rejected request");
+          }
+
+          const resData = await verifyRes.json();
+          token = resData.token;
+          username = resData.username;
+          loggedIn = true;
+          setLogs(prev => [
+            ...prev,
+            "Polymarket L1 credentials derived and verified successfully.",
+          ]);
         } catch (err: any) {
-          if (ethereum.signPersonalMessage) {
-            signature = await ethereum.signPersonalMessage(expectedMessage, primaryAddress);
-          } else {
-            throw err;
+          setLogs(prev => [
+            ...prev,
+            `Polymarket Auth failed: ${err.message || err}. Falling back to standard Portal verification...`,
+          ]);
+          toast.warning("Polymarket credentials not working. Falling back...");
+        }
+      }
+
+      if (!loggedIn) {
+        setLogs(prev => [
+          ...prev,
+          "Requesting identity challenge nonce...",
+        ]);
+
+        const connectRes = await fetch(`${API_URL}/api/v1/auth/phantom/connect`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ wallet_address: primaryAddress })
+        });
+
+        if (!connectRes.ok) {
+          throw new Error(await connectRes.text() || "Failed to fetch challenge nonce");
+        }
+
+        const { nonce } = await connectRes.json();
+
+        setLogs(prev => [
+          ...prev,
+          `Challenge nonce received: ${nonce.slice(0, 16)}...`,
+          "Requesting wallet signature on challenge..."
+        ]);
+
+        const expectedMessage = `Verify Polymarket Portal Session: ${nonce}`;
+        let signature = "";
+
+        if (isEVM) {
+          try {
+            signature = await ethereum.request({
+              method: "personal_sign",
+              params: [expectedMessage, primaryAddress],
+            });
+          } catch (err: any) {
+            if (ethereum.signPersonalMessage) {
+              signature = await ethereum.signPersonalMessage(expectedMessage, primaryAddress);
+            } else {
+              throw err;
+            }
+          }
+        } else {
+          const signatureBytes = await solana.signMessage(expectedMessage);
+          if (typeof signatureBytes === "string") {
+            signature = signatureBytes;
+          } else if (signatureBytes instanceof Uint8Array) {
+            signature = bs58.encode(signatureBytes);
+          } else if (signatureBytes && (signatureBytes as any).signature) {
+            const rawSig = (signatureBytes as any).signature;
+            signature = typeof rawSig === "string" ? rawSig : bs58.encode(rawSig);
           }
         }
-      } else {
-        const signatureBytes = await solana.signMessage(expectedMessage);
-        if (typeof signatureBytes === "string") {
-          signature = signatureBytes;
-        } else if (signatureBytes instanceof Uint8Array) {
-          signature = bs58.encode(signatureBytes);
-        } else if (signatureBytes && (signatureBytes as any).signature) {
-          const rawSig = (signatureBytes as any).signature;
-          signature = typeof rawSig === "string" ? rawSig : bs58.encode(rawSig);
+
+        if (!signature) {
+          throw new Error("Invalid signature format");
         }
+
+        setLogs(prev => [
+          ...prev,
+          "Signature generated. Submitting for validation...",
+        ]);
+
+        const verifyRes = await fetch(`${API_URL}/api/v1/auth/phantom/verify`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            address: primaryAddress,
+            signature: signature,
+            message: expectedMessage
+          })
+        });
+
+        if (!verifyRes.ok) {
+          throw new Error(await verifyRes.text() || "Signature verification failed");
+        }
+
+        const resData = await verifyRes.json();
+        token = resData.token;
+        username = resData.username;
       }
-
-      if (!signature) {
-        throw new Error("Invalid signature format");
-      }
-
-      setLogs(prev => [
-        ...prev,
-        "Signature generated. Submitting for validation...",
-      ]);
-
-      const verifyRes = await fetch(`${API_URL}/api/v1/auth/phantom/verify`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          address: primaryAddress,
-          signature: signature,
-          message: expectedMessage
-        })
-      });
-
-      if (!verifyRes.ok) {
-        throw new Error(await verifyRes.text() || "Signature verification failed");
-      }
-
-      const { token, username } = await verifyRes.json();
 
       localStorage.setItem("polymarket_token", token);
-      localStorage.setItem("polymarket_user", username);
 
       setLogs(prev => [
         ...prev,
@@ -181,7 +280,11 @@ export default function Login() {
 
   const getPrimaryAddress = () => {
     if (!addresses || addresses.length === 0) return "";
-    const addr = addresses[0].address;
+    const evmAddrObj = addresses.find(a => {
+      const type = (a.addressType as string || "").toLowerCase();
+      return type === "ethereum" || type === "polygon";
+    });
+    const addr = evmAddrObj ? evmAddrObj.address : addresses[0].address;
     return `${addr.slice(0, 6)}...${addr.slice(-4)}`;
   };
 
@@ -250,6 +353,20 @@ export default function Login() {
                 </StatefulButton>
               )}
             </div>
+
+            {isConnected && !addresses?.find(a => {
+              const type = (a.addressType as string || "").toLowerCase();
+              return type === "ethereum" || type === "polygon";
+            }) && (
+              <div className="p-3.5 bg-amber-500/10 border border-amber-500/20 text-amber-400 rounded-xl text-xs space-y-1">
+                <div className="font-semibold flex items-center gap-1.5">
+                  ⚠️ Solana Wallet Connected
+                </div>
+                <p className="text-[11px] leading-relaxed text-zinc-400">
+                  Polymarket operates on Polygon (EVM). Switch your connected wallet to Ethereum/Polygon or enable multi-chain EVM permissions to sync your live prediction positions.
+                </p>
+              </div>
+            )}
 
             {/* Step 2 Block */}
             <div className={`p-4 rounded-xl border transition-all ${

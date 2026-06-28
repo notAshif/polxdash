@@ -1,5 +1,4 @@
 import { useState, useEffect, useRef } from "react";
-import { usePhantom } from "@phantom/react-sdk";
 import { useNavigate } from "react-router";
 import { motion } from "motion/react";
 import { 
@@ -42,9 +41,9 @@ interface Position {
 }
 
 export default function Dashboard() {
-  const { addresses } = usePhantom();
   const navigate = useNavigate();
   const [username, setUsername] = useState<string | null>(null);
+  const [walletAddress, setWalletAddress] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
 
   // Live Portfolio state from backend
@@ -113,6 +112,8 @@ export default function Dashboard() {
       if (portfolioRes.ok) {
         const portData = await portfolioRes.json();
         setCashBalance(portData.cash_balance);
+        setWalletAddress(portData.wallet_address);
+        setUsername(portData.username);
         const mappedPositions = portData.positions.map((p: any) => ({
           marketId: p.market_id,
           marketTitle: p.market_title,
@@ -129,10 +130,9 @@ export default function Dashboard() {
 
   // Load state & start connections
   useEffect(() => {
-    const savedUser = localStorage.getItem("polymarket_user");
     const token = localStorage.getItem("polymarket_token");
     
-    if (!savedUser || !token) {
+    if (!token) {
       toast.error("Session invalid. Redirecting...", {
         style: { fontFamily: "sans-serif" }
       });
@@ -140,7 +140,6 @@ export default function Dashboard() {
       return;
     }
 
-    setUsername(savedUser);
     fetchTelemetry(token).then(() => {
       setIsLoading(false);
       addLog("System registers synced successfully.");
@@ -255,7 +254,6 @@ export default function Dashboard() {
 
   // Logout clean up
   const handleLogout = () => {
-    localStorage.removeItem("polymarket_user");
     localStorage.removeItem("polymarket_token");
     toast.success("Logged out successfully.", {
       style: { fontFamily: "sans-serif" }
@@ -264,10 +262,8 @@ export default function Dashboard() {
   };
 
   const getPrimaryAddress = () => {
-    if (!addresses || addresses.length === 0) return "Disconnected";
-    const evmAddrObj = addresses.find(a => (a.addressType as string) === "ethereum" || (a.addressType as string) === "polygon");
-    const addr = evmAddrObj ? evmAddrObj.address : addresses[0].address;
-    return `${addr.slice(0, 6)}...${addr.slice(-4)}`;
+    if (!walletAddress) return "Disconnected";
+    return `${walletAddress.slice(0, 6)}...${walletAddress.slice(-4)}`;
   };
 
   // Dispatch Trade Execution API
